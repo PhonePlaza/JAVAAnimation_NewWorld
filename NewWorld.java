@@ -319,66 +319,224 @@ public class NewWorld extends JPanel {
             g2d.fill(cloudArea);
         }
 
-        // วาดตึก (พื้นฐาน)
-        // 🎯 Template วาดตึก 1 ก้อน
-        private void drawBuildingTemplate(Graphics2D g2d,
-                int x, int y,
-                int width, int height,
-                Color buildingColor,
-                int windowsAcross, int windowsDown) {
-            // วาดตัวตึก
-            g2d.setColor(buildingColor);
-            g2d.fillRect(x, y, width, height);
+        // ===== Helper: สีเข้ม/อ่อน =====
+        private Color shade(Color c, float factor) {
+            factor = Math.max(0f, factor);
+            int r = Math.min(255, Math.round(c.getRed() * factor));
+            int g = Math.min(255, Math.round(c.getGreen() * factor));
+            int b = Math.min(255, Math.round(c.getBlue() * factor));
+            return new Color(r, g, b, c.getAlpha());
+        }
 
-            // ขอบตึก
-            g2d.setColor(buildingColor.darker());
-            g2d.drawRect(x, y, width, height);
+        // ===== Helper: วาดเงาตึกแบบเรียบง่าย =====
+        private void drawCastShadow(Graphics2D g2d, int baseX, int baseY, int width, int height,
+                double dirDeg, double length, Color shadowColor) {
+            double rad = Math.toRadians(dirDeg);
+            int dx = (int) Math.round(Math.cos(rad) * length);
+            int dy = (int) Math.round(Math.sin(rad) * length);
 
-            // กำหนด margin รอบตึก
-            int marginX = width / 10;
-            int marginY = height / 10;
+            Polygon p = new Polygon();
+            // ฐานตึก (พื้น) -> ดันไปตามทิศเป็นสี่เหลี่ยมขนมเปียกปูน
+            p.addPoint(baseX, baseY + height);
+            p.addPoint(baseX + width, baseY + height);
+            p.addPoint(baseX + width + dx, baseY + height + dy);
+            p.addPoint(baseX + dx, baseY + height + dy);
 
-            // เว้นระยะระหว่างหน้าต่าง
-            int gapX = width / 30;
-            int gapY = height / 30;
+            g2d.setColor(new Color(shadowColor.getRed(), shadowColor.getGreen(), shadowColor.getBlue(), 80));
+            g2d.fillPolygon(p);
+        }
 
-            // คำนวณขนาดหน้าต่าง (ให้พอดีตึก)
-            int availableWidth = width - (marginX * 2) - (gapX * (windowsAcross - 1));
-            int availableHeight = height - (marginY * 2) - (gapY * (windowsDown - 1));
+        // ===== Helper: วาดกริดหน้าต่าง (ป้องกันทะลุขอบ) =====
+        private void fillWindowGrid(Graphics2D g2d,
+                int x, int y, int w, int h,
+                int cols, int rows,
+                int marginX, int marginY,
+                int gapX, int gapY,
+                Color onColor, Color offColor,
+                long seed, float onRatio) {
+            if (cols <= 0 || rows <= 0)
+                return;
 
-            int windowWidth = availableWidth / windowsAcross;
-            int windowHeight = availableHeight / windowsDown;
+            int availW = w - marginX * 2 - gapX * (cols - 1);
+            int availH = h - marginY * 2 - gapY * (rows - 1);
+            if (availW <= 0 || availH <= 0)
+                return;
 
-            // วาดหน้าต่าง
-            g2d.setColor(Color.YELLOW);
-            for (int row = 0; row < windowsDown; row++) {
-                for (int col = 0; col < windowsAcross; col++) {
-                    int wx = x + marginX + col * (windowWidth + gapX);
-                    int wy = y + marginY + row * (windowHeight + gapY);
-                    g2d.fillRect(wx, wy, windowWidth, windowHeight);
+            int winW = Math.max(2, availW / cols);
+            int winH = Math.max(2, availH / rows);
+
+            java.util.Random rnd = new java.util.Random(seed);
+
+            // ไล่แสงแนวตั้งในกระจกเล็กน้อย
+            GradientPaint glass = new GradientPaint(0, y, new Color(255, 255, 255, 30),
+                    0, y + h, new Color(255, 255, 255, 0));
+
+            for (int r = 0; r < rows; r++) {
+                for (int c = 0; c < cols; c++) {
+
+                    int wx = x + marginX + c * (winW + gapX);
+                    int wy = y + marginY + r * (winH + gapY);
+
+                    // clamp กันทะลุขอบ
+                    if (wx + winW > x + w)
+                        continue;
+                    if (wy + winH > y + h)
+                        continue;
+
+                    boolean on = rnd.nextFloat() < onRatio;
+
+                    // พื้นหน้าต่าง (เปิด/ปิด)
+                    g2d.setColor(on ? onColor : offColor);
+                    g2d.fillRect(wx, wy, winW, winH);
+
+                    // เงาขอบในกระจก
+                    g2d.setPaint(glass);
+                    g2d.fillRect(wx, wy, winW, winH);
+
+                    // กรอบหน้าต่าง
+                    g2d.setColor(new Color(0, 0, 0, 40));
+                    g2d.drawRect(wx, wy, winW, winH);
                 }
             }
         }
 
-        // 🎯 Method วาดตึกทั้งหมด
+        // ===== Template ตึกสมจริง (มีด้านข้าง+เฉด+หน้าต่าง) =====
+        private void drawBuilding(Graphics2D g2d,
+                int x, int y, int w, int h,
+                Color frontColor,
+                int windowCols, int windowRows,
+                int sideDepth, // ความลึกด้านข้าง (px) 0 = ไม่มี
+                boolean roofEdge, // มีขอบดาดฟ้าไหม
+                boolean antenna, // ใส่เสาอากาศไหม
+                double lightDirDeg, // ทิศแสง (องศา 0=ขวา 90=ลง)
+                float windowOnRatio, // อัตราไฟเปิด 0..1
+                long seedForWindows) {
+
+            // 1) ไลท์/เงาโดยรวมหน้าตึก
+            Color frontDark = shade(frontColor, 0.85f);
+            Color frontLight = shade(frontColor, 1.15f);
+            GradientPaint frontGrad = new GradientPaint(x, y, frontLight,
+                    x, y + h, frontDark);
+
+            // 2) ด้านข้าง (ถ้ามีความลึก)
+            if (sideDepth > 0) {
+                Color sideColorTop = shade(frontColor, 0.75f);
+                Color sideColorBot = shade(frontColor, 0.6f);
+                Polygon side = new Polygon();
+                side.addPoint(x + w, y);
+                side.addPoint(x + w + sideDepth, y + sideDepth / 2);
+                side.addPoint(x + w + sideDepth, y + h + sideDepth / 2);
+                side.addPoint(x + w, y + h);
+
+                GradientPaint sideGrad = new GradientPaint(x + w, y, sideColorTop,
+                        x + w + sideDepth, y + h, sideColorBot);
+                g2d.setPaint(sideGrad);
+                g2d.fillPolygon(side);
+            }
+
+            // 3) หน้าตึก (ด้านหน้า)
+            g2d.setPaint(frontGrad);
+            g2d.fillRect(x, y, w, h);
+            g2d.setColor(shade(frontColor, 0.55f));
+            g2d.drawRect(x, y, w, h);
+
+            // 4) ขอบดาดฟ้า (option)
+            if (roofEdge) {
+                int edgeH = Math.max(3, h / 50);
+                g2d.setColor(shade(frontColor, 0.5f));
+                g2d.fillRect(x - 1, y - edgeH, w + 2, edgeH);
+                g2d.setColor(shade(frontColor, 0.35f));
+                g2d.drawRect(x - 1, y - edgeH, w + 2, edgeH);
+            }
+
+            // 5) เสาอากาศ (option)
+            if (antenna) {
+                int ax = x + w / 2;
+                int ay = y - (h / 10) - 6;
+                g2d.setColor(new Color(60, 60, 60));
+                g2d.fillRect(ax - 1, ay, 2, h / 10 + 6);
+                g2d.setColor(new Color(120, 120, 120));
+                g2d.drawLine(ax - 2, ay + 5, ax + 2, ay + 5);
+            }
+
+            // 6) เงาตกพื้น (ดูทิศแสง)
+            // สมมติพื้นอยู่แถวๆ y+h
+            drawCastShadow(g2d, x, y, w, h, lightDirDeg, Math.min(200, h * 0.9), new Color(0, 0, 0));
+
+            // 7) หน้าต่าง (กันทะลุ + สุ่มไฟ)
+            int marginX = Math.max(6, w / 12);
+            int marginY = Math.max(6, h / 12);
+            int gapX = Math.max(3, w / 60);
+            int gapY = Math.max(3, h / 60);
+
+            Color onColor = new Color(255, 230, 130); // สีไฟเปิด
+            Color offColor = new Color(40, 60, 80, 180); // กระจกมืด
+
+            fillWindowGrid(g2d, x, y, w, h,
+                    windowCols, windowRows,
+                    marginX, marginY, gapX, gapY,
+                    onColor, offColor,
+                    seedForWindows, windowOnRatio);
+
+            // 8) ไฮไลต์ขอบซ้าย/ขวาให้มีมิติ
+            g2d.setColor(new Color(255, 255, 255, 25));
+            g2d.drawLine(x + 1, y + 1, x + 1, y + h - 1);
+            g2d.setColor(new Color(0, 0, 0, 40));
+            g2d.drawLine(x + w - 1, y + 1, x + w - 1, y + h - 1);
+        }
+
+        // ===== ตัวอย่างการใช้งานใน drawBuildings(...) =====
         private void drawBuildings(Graphics2D g2d, int width, int height) {
-            // ตึกซ้าย
-            drawBuildingTemplate(g2d,
-                    (int) (width * 0.1), (int) (height * 0.5),
-                    (int) (width * 0.15), (int) (height * 0.4),
-                    new Color(180, 180, 200), 3, 4);
+            // ระยะฟ้า/หมอก (ทำให้ไกลจางลงนิด)
+            Composite old = g2d.getComposite();
 
-            // ตึกกลาง
-            drawBuildingTemplate(g2d,
-                    (int) (width * 0.28), (int) (height * 0.45),
-                    (int) (width * 0.15), (int) (height * 0.45),
-                    new Color(150, 150, 180), 3, 5);
+            // ฉากหลัง (ชั้นไกล)
+            g2d.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.85f));
+            drawBuilding(g2d,
+                    (int) (width * 0.08), (int) (height * 0.54),
+                    (int) (width * 0.14), (int) (height * 0.40),
+                    new Color(170, 180, 205),
+                    4, 7,
+                    (int) (width * 0.03),
+                    true, false,
+                    120, // แสงเฉียงลงขวา
+                    0.35f, // เปิดไฟ ~35%
+                    1001L);
 
-            // ตึกขวา
-            drawBuildingTemplate(g2d,
-                    (int) (width * 0.46), (int) (height * 0.55),
-                    (int) (width * 0.18), (int) (height * 0.35),
-                    new Color(120, 120, 160), 3, 4);
+            // ชั้นกลาง
+            g2d.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 0.95f));
+            drawBuilding(g2d,
+                    (int) (width * 0.26), (int) (height * 0.50),
+                    (int) (width * 0.16), (int) (height * 0.45),
+                    new Color(145, 155, 185),
+                    4, 8,
+                    (int) (width * 0.04),
+                    true, true,
+                    120,
+                    0.25f,
+                    2002L);
+
+            // ชั้นหน้า (คมชัดสุด)
+            g2d.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, 1.0f));
+            drawBuilding(g2d,
+                    (int) (width * 0.46), (int) (height * 0.58),
+                    (int) (width * 0.20), (int) (height * 0.36),
+                    new Color(120, 130, 165),
+                    5, 7,
+                    (int) (width * 0.05),
+                    true, false,
+                    120,
+                    0.18f,
+                    3003L);
+
+            g2d.setComposite(old);
+
+            // พื้นถนน (แตะความสมจริงด้วยเส้นขอบ)
+            int groundY = (int) (height * 0.94);
+            g2d.setColor(new Color(40, 45, 55));
+            g2d.fillRect(0, groundY, width, height - groundY);
+            g2d.setColor(new Color(255, 255, 255, 40));
+            g2d.drawLine(0, groundY, width, groundY);
         }
 
     }
